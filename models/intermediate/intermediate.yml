@@ -1,0 +1,30 @@
+version: 2
+
+models:
+  - name: int_order_lines
+    description: >
+      One row per order line (order_id, line_number). Adds the missing line key, net_amount,
+      and the is_qty_outlier, is_discount_unknown and is_possible_duplicate flags.
+    columns:
+      - name: line_number
+        description: Position of the line within its order, assigned deterministically.
+        data_tests:
+          - not_null:
+              description: >
+                line_number completes the fact table's grain. Without it, the 23 repeated
+                (order_id, item_id) pairs would be indistinguishable, and the grain test on
+                fct_order_lines could not prove each line appears exactly once.
+
+  - name: int_orders
+    description: One row per order. Rolls lines up to the header and carries tip once per order.
+    columns:
+      - name: order_id
+        data_tests:
+          - unique:
+              description: >
+                int_orders is the order grain. If the GROUP BY ever leaked a second row per
+                order (for example by grouping on a column that varies across lines), tip_amount
+                would be counted once per row and fct_orders would overstate tips, the exact
+                92.8% overstatement Milestone 1 found in the flat table.
+          - not_null:
+              description: A NULL order would appear in fct_orders as a phantom order with real revenue.

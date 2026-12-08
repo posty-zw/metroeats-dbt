@@ -1,0 +1,20 @@
+version: 2
+
+sources:
+  - name: metroeats_raw
+    description: >
+      Raw MetroEats export loaded into Snowflake in Milestone 1 (Snowsight "Load files into a
+      table", types auto-detected). Staging is the only layer allowed to read these tables.
+    database: ALY6600_LAB
+    schema: METROEATS
+    tables:
+      - name: fp_orders
+        description: One row per order line item. Denormalized; customer, restaurant and item attributes repeat on every line.
+      - name: fp_customers
+        description: One row per customer, including loyalty_tier (changes over time) and address.
+      - name: fp_restaurants
+        description: One row per restaurant location, including commission_rate and is_active (current state only).
+      - name: fp_menu_items
+        description: One row per menu item. restaurant_id here is contradicted by 97.4% of order lines (Milestone 1, P24).
+      - name: fp_drivers
+        description: One row per delivery driver.

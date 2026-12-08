@@ -1,0 +1,145 @@
+version: 2
+
+models:
+  - name: stg_orders
+    description: One row per raw order line, casing conformed and types cast. Redundant customer, restaurant and item columns dropped.
+    columns:
+      - name: order_id
+        description: Order number. Repeats once per line of the order.
+        data_tests:
+          - not_null:
+              description: >
+                int_orders groups lines by order_id to build the order header and the tip. A
+                line with no order_id would form its own NULL "order", adding a phantom order to
+                fct_orders and inflating order counts and average order value.
+      - name: order_status
+        description: Delivered or Cancelled after conforming 5 raw spellings.
+        data_tests:
+          - accepted_values:
+              values: ['Delivered', 'Cancelled']
+              description: >
+                Raw data spells these two values five ways (71.5% non-canonical, Milestone 1 P5).
+                dim_order_profile is built from the distinct values here, so a missed spelling
+                such as 'DELIVERED ' would create a seventh profile row; is_delivered would be
+                false for it, and those orders would silently drop out of every delivered-revenue
+                KPI.
+      - name: payment_method
+        description: card, paypal or apple_pay after conforming 5 raw spellings.
+        data_tests:
+          - accepted_values:
+              values: ['card', 'paypal', 'apple_pay']
+              description: >
+                'paypal' and 'PayPal' were reported as separate instruments in the raw data
+                (Milestone 1 P5). A new spelling would add an extra payment group to
+                dim_order_profile and split PayPal's share of orders across two rows.
+      - name: customer_id
+        data_tests:
+          - relationships:
+              to: ref('stg_customers')
+              field: customer_id
+              description: >
+                fct_order_lines looks up customer_key from dim_customer by customer_id. An order
+                for a customer missing from the master would get a NULL customer_key and vanish
+                from any revenue-by-city or by-loyalty-tier report joined through dim_customer.
+      - name: restaurant_id
+        data_tests:
+          - relationships:
+              to: ref('stg_restaurants')
+              field: restaurant_id
+              description: >
+                commission_amount is net_amount times the restaurant's rate. An order whose
+                restaurant is missing from the master gets no rate, so its commission would be
+                NULL and MetroEats' commission revenue would be understated.
+      - name: item_id
+        data_tests:
+          - relationships:
+              to: ref('stg_menu_items')
+              field: item_id
+              description: >
+                An item missing from the catalog would give the line a NULL menu_item_key, and
+                its revenue would disappear from every by-category or by-price-band analysis.
+      - name: driver_id
+        data_tests:
+          - relationships:
+              to: ref('stg_drivers')
+              field: driver_id
+              description: >
+                Driver workload and region reporting joins fct_orders to dim_driver. An order
+                delivered by an unknown driver would drop out of those reports, so deliveries
+                by region would not add up to total deliveries.
+
+  - name: stg_customers
+    description: One row per customer, zip restored to 5 digits, loyalty_tier conformed.
+    columns:
+      - name: customer_id
+        data_tests:
+          - unique:
+              description: >
+                snap_customers uses customer_id as its unique_key. A duplicate would match one
+                source row to two snapshot rows, giving a customer two current versions; the
+                point-in-time join in fct_order_lines would then duplicate that customer's lines
+                and double their revenue.
+          - not_null:
+              description: A customer with no id cannot be snapshotted or joined to any order.
+      - name: loyalty_tier
+        description: Bronze, Silver or Gold. Tracked as SCD Type 2.
+        data_tests:
+          - accepted_values:
+              values: ['Bronze', 'Silver', 'Gold']
+              description: >
+                loyalty_tier is a snapshot check column. A casing change ('gold' vs 'Gold')
+                would be recorded as a tier change, creating a false new version in dim_customer
+                and splitting one customer's history across two tiers in loyalty analysis.
+
+  - name: stg_restaurants
+    description: One row per restaurant location; cuisine conformed, brand and location number parsed from the name.
+    columns:
+      - name: restaurant_id
+        data_tests:
+          - unique:
+              description: >
+                snap_restaurants uses restaurant_id as its unique_key. A duplicate would give a
+                restaurant two current versions, and fct_order_lines would match each of its
+                order lines twice, doubling that restaurant's revenue and commission.
+          - not_null:
+              description: A restaurant with no id cannot be snapshotted or matched to orders.
+      - name: cuisine
+        data_tests:
+          - accepted_values:
+              values: ['BBQ', 'Burgers', 'Indian', 'Mexican', 'Pizza', 'Ramen', 'Salads', 'Sushi', 'Thai', 'Vegan']
+              description: >
+                Raw data has a lower-case 'sushi' (Milestone 1 P16). Cuisine is the main grouping
+                for restaurant performance; an unconformed spelling would split Sushi into two
+                groups, and the ranking query would treat them as different cuisines.
+
+  - name: stg_menu_items
+    description: One row per menu item; restaurant_id deliberately dropped.
+    columns:
+      - name: item_id
+        data_tests:
+          - unique:
+              description: >
+                dim_menu_item has one row per item_id. A duplicate would make the item lookup in
+                fct_order_lines return two keys, duplicating every line of that item and its revenue.
+          - not_null:
+              description: An item with no id cannot be referenced by any order line.
+      - name: item_category
+        data_tests:
+          - accepted_values:
+              values: ['Appetizer', 'Dessert', 'Drink', 'Entree', 'Side']
+              description: >
+                fp_orders spells five categories fifteen ways (Milestone 1 P5). item_group in
+                dim_menu_item maps 'Drink' to Beverage; a variant like 'DRINK' would be classed as
+                Food and misstate the food-versus-beverage revenue split.
+
+  - name: stg_drivers
+    description: One row per driver.
+    columns:
+      - name: driver_id
+        data_tests:
+          - unique:
+              description: >
+                A duplicated driver_id would make the driver lookup fan out, duplicating every
+                order that driver delivered in fct_orders and inflating delivery counts.
+          - not_null:
+              description: A driver with no id cannot be matched to any delivery.

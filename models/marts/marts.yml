@@ -1,0 +1,200 @@
+version: 2
+
+models:
+  - name: fct_order_lines
+    description: >
+      Grain: one row per order line item (order_id, line_number). Transaction fact.
+      Foreign keys to dim_date, dim_customer (Type 2), dim_restaurant (Type 2), dim_menu_item,
+      dim_driver and dim_order_profile. Degenerate dimensions: order_id, line_number.
+      Additive measures: quantity, gross_amount, discount_amount, net_amount, commission_amount.
+      unit_price is non-additive. Revenue KPIs exclude is_qty_outlier lines by default.
+    columns:
+      - name: order_id
+        description: Degenerate dimension (DD). The order number.
+        data_tests:
+          - not_null:
+              description: >
+                Order-level questions (lines per order, average order value) group fact lines by
+                order_id. A NULL would create a phantom order and inflate the order count.
+      - name: customer_key
+        description: FK to dim_customer, the version in effect at order time.
+        data_tests:
+          - not_null:
+              description: >
+                A NULL means the point-in-time lookup found no customer version covering the
+                order date, for example a gap between one version's expiration and the next
+                one's effective date. That line would drop out of every revenue-by-loyalty-tier
+                report without any error.
+          - relationships:
+              to: ref('dim_customer')
+              field: customer_key
+              description: >
+                Star-schema integrity: revenue by city or loyalty tier joins on customer_key. A
+                key with no dimension row silently removes the line from those totals.
+      - name: restaurant_key
+        description: FK to dim_restaurant, the version in effect at order time.
+        data_tests:
+          - not_null:
+              description: >
+                commission_amount comes from the restaurant version matched here. A NULL key
+                means no version covered the order date, so the line would have no commission
+                rate and MetroEats' commission revenue would be understated.
+          - relationships:
+              to: ref('dim_restaurant')
+              field: restaurant_key
+              description: >
+                Revenue by cuisine, brand or restaurant status joins on restaurant_key. An orphan
+                key drops the line from all of them, so cuisine totals would not add up to total revenue.
+      - name: menu_item_key
+        data_tests:
+          - relationships:
+              to: ref('dim_menu_item')
+              field: menu_item_key
+              description: >
+                The food-versus-beverage split and price-band analysis join on menu_item_key; an
+                orphan key would remove that line's revenue from both.
+      - name: driver_key
+        data_tests:
+          - relationships:
+              to: ref('dim_driver')
+              field: driver_key
+              description: >
+                Deliveries by driver region or vehicle type join on driver_key; an orphan key
+                would understate that driver's workload.
+      - name: order_profile_key
+        data_tests:
+          - not_null:
+              description: >
+                Every revenue KPI filters on dim_order_profile.is_delivered. A line with no
+                profile key cannot be classed as delivered or cancelled and falls out of both.
+          - relationships:
+              to: ref('dim_order_profile')
+              field: order_profile_key
+              description: An orphan profile key would drop the line from delivered-revenue totals.
+      - name: order_date_key
+        data_tests:
+          - relationships:
+              to: ref('dim_date')
+              field: date_key
+              description: >
+                dim_date's range is derived from the order dates. If that boundary logic broke,
+                lines on the missing days would vanish from monthly trends and the running-total
+                query would skip months.
+
+  - name: fct_orders
+    description: >
+      Grain: one row per order. Holds tip_amount, which is additive across orders but not across
+      lines. Shares conformed dimensions with fct_order_lines. Degenerate dimension: order_id.
+    columns:
+      - name: order_id
+        description: Degenerate dimension (DD). Primary grain of this fact.
+        data_tests:
+          - unique:
+              description: >
+                One row per order is the reason this fact exists. A duplicate order row would
+                count its tip twice, re-creating the tip overstatement this table was built to
+                prevent, and would inflate order counts.
+          - not_null:
+              description: An order fact row with no order number cannot be reconciled to its lines.
+      - name: restaurant_key
+        data_tests:
+          - relationships:
+              to: ref('dim_restaurant')
+              field: restaurant_key
+              description: >
+                Average tip by cuisine joins on restaurant_key (Milestone 2, Query 2). An orphan
+                key would remove that order's tip from the cuisine comparison.
+      - name: customer_key
+        data_tests:
+          - relationships:
+              to: ref('dim_customer')
+              field: customer_key
+              description: >
+                Reorder-gap analysis by loyalty tier joins on customer_key; an orphan key would
+                remove the order from the customer's sequence and distort their gap.
+
+  - name: dim_customer
+    description: >
+      Grain: one row per customer version (SCD Type 2 on loyalty_tier). customer_key is the
+      surrogate key; customer_id is the durable natural key. effective_date / expiration_date /
+      is_current are the Type 2 administrative columns; the open row expires 9999-12-31.
+    columns:
+      - name: customer_key
+        data_tests:
+          - unique:
+              description: >
+                Each version needs its own key. A duplicate customer_key would let one fact line
+                join two dimension rows, doubling its revenue in any loyalty-tier report.
+          - not_null:
+              description: A version with no key can never be referenced by the facts.
+      - name: is_current
+        data_tests:
+          - accepted_values:
+              values: ['Y', 'N']
+              description: >
+                Current-state reporting ("customers by tier today") filters is_current = 'Y'.
+                Any other value, such as NULL from a changed sentinel date, would make the
+                customer disappear from both current and historical views.
+
+  - name: dim_restaurant
+    description: >
+      Grain: one row per restaurant version (SCD Type 2 on commission_rate and is_active).
+      Type 1 attributes (name, brand, cuisine, location) carry the current value on every version.
+    columns:
+      - name: restaurant_key
+        data_tests:
+          - unique:
+              description: >
+                A duplicate restaurant_key would match one order line to two versions, doubling
+                its net revenue and its commission.
+          - not_null:
+              description: A version with no key can never be referenced by the facts.
+      - name: is_current
+        data_tests:
+          - accepted_values:
+              values: ['Y', 'N']
+              description: >
+                "Active restaurants today" filters is_current = 'Y'. An unexpected value would
+                hide the restaurant from both current and historical reports.
+
+  - name: dim_menu_item
+    description: "Grain: one row per menu item (SCD Type 1). No restaurant link by design."
+    columns:
+      - name: menu_item_key
+        data_tests:
+          - unique:
+              description: A duplicate key would duplicate every order line of that item and its revenue.
+          - not_null:
+              description: A row with no key can never be joined to the fact.
+
+  - name: dim_driver
+    description: "Grain: one row per driver (SCD Type 1)."
+    columns:
+      - name: driver_key
+        data_tests:
+          - unique:
+              description: A duplicate key would double every delivery that driver made in fct_orders.
+          - not_null:
+              description: A row with no key can never be joined to the facts.
+
+  - name: dim_order_profile
+    description: "Junk dimension. Grain: one row per payment method x order status (6 rows)."
+    columns:
+      - name: order_profile_key
+        data_tests:
+          - unique:
+              description: >
+                Two rows with the same key would make every fact line match twice on the profile
+                join, doubling delivered revenue in every KPI that filters is_delivered.
+          - not_null:
+              description: A row with no key can never be joined to the facts.
+
+  - name: dim_date
+    description: "Grain: one row per calendar day, first to last order date (SCD Type 0)."
+    columns:
+      - name: date_key
+        data_tests:
+          - unique:
+              description: A duplicated date would double every order line on that day in monthly trends.
+          - not_null:
+              description: A calendar row with no key cannot be joined to.
