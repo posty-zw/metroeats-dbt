@@ -1,15 +1,19 @@
 name: metroeats
-version: "1.0.0"
+version: 1.0.0
 config-version: 2
-profile: metroeats
-
-model-paths: ["models"]
-snapshot-paths: ["snapshots"]
-test-paths: ["tests"]
-macro-paths: ["macros"]
-clean-targets: ["target", "dbt_packages", "logs"]
-
-# Medallion layers: raw FP_* tables (Bronze) -> staging views (Silver) -> marts tables (Gold).
+profile: metroeats-dbt
+model-paths:
+  - models
+analysis-paths:
+  - analyses
+test-paths:
+  - tests
+seed-paths:
+  - seeds
+macro-paths:
+  - macros
+snapshot-paths:
+  - snapshots
 models:
   metroeats:
     staging:
